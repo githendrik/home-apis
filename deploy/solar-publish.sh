@@ -46,6 +46,6 @@ fi
 git add archive/
 # Inline identity: a fresh root clone has none, and the commit must not
 # depend on CT-local git config.
-git -c user.name="solar-publish" -c user.email="solar-publish@$(hostname)" \
+git -c user.name="solar-publish" -c user.email="hendrik@richert.li" \
 	commit -m "archive: sync $(date +%F)"
 git push origin "$BRANCH"
