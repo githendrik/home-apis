@@ -95,6 +95,61 @@ if [ -n "$INSTALLED_VERSION" ]; then
   echo "==> Upgrading from ${INSTALLED_VERSION} to ${LATEST}..."
 fi
 
+# ── solar publisher (day-file sync to the solar-site repo) ─────────────────
+echo "==> Installing solar-publish..."
+curl -fsSL "https://github.com/${REPO}/releases/download/${LATEST}/solar-publish.sh" \
+  -o "$INSTALL_DIR/solar-publish.sh"
+chmod +x "$INSTALL_DIR/solar-publish.sh"
+
+cat > /etc/systemd/system/solar-publish.service <<'EOF'
+[Unit]
+Description=solar-publish — sync PV archive day-files to the solar-site repo
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/home-apis/deploy/solar-publish.sh
+Environment=ARCHIVE_DIR=/opt/home-apis/archive
+Environment=SITE_REPO_DIR=/opt/solar-site
+Environment=DEPLOY_KEY=/opt/home-apis/.ssh/deploy_key_solar
+# OnFailure= is added by a systemd drop-in once the notification channel is
+# chosen (see the homelab vault, solar-site pipeline reference).
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/solar-site
+EOF
+
+cat > /etc/systemd/system/solar-publish.timer <<'EOF'
+[Unit]
+Description=publish the PV archive to solar.richert.li four times a day
+
+[Timer]
+OnCalendar=*-*-* 06:30,11:30,16:30,21:30
+Timezone=Europe/Zurich
+Persistent=true
+Unit=solar-publish.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+
+if [ -d "/opt/solar-site/.git" ]; then
+  command -v git >/dev/null 2>&1 || { echo "==> Installing git..."; apt-get update -qq; apt-get install -y -qq git; }
+  systemctl enable --now solar-publish.timer
+  echo "==> solar-publish timer enabled (06:30/11:30/16:30/21:30 Europe/Zurich)"
+else
+  echo "==> solar-site repo not checked out; solar-publish timer NOT enabled."
+  echo "    To enable: clone git@github.com:githendrik/solar-site.git to /opt/solar-site"
+  echo "    (deploy key at /opt/home-apis/.ssh/deploy_key_solar), then run:"
+  echo "    systemctl enable --now solar-publish.timer"
+fi
+
 systemctl enable "$SERVICE_NAME"
 echo "==> Restarting service..."
 systemctl restart "$SERVICE_NAME"

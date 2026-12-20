@@ -38,3 +38,4 @@ jobs:
             home-apis
             home-apis.sha256
             install.sh
+            solar-publish.sh

@@ -1,0 +1,11 @@
+[Unit]
+Description=publish the PV archive to solar.richert.li four times a day
+
+[Timer]
+OnCalendar=*-*-* 06:30,11:30,16:30,21:30
+Timezone=Europe/Zurich
+Persistent=true
+Unit=solar-publish.service
+
+[Install]
+WantedBy=timers.target

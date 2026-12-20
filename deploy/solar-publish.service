@@ -1,0 +1,19 @@
+[Unit]
+Description=solar-publish — sync PV archive day-files to the solar-site repo
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/home-apis/deploy/solar-publish.sh
+Environment=ARCHIVE_DIR=/opt/home-apis/archive
+Environment=SITE_REPO_DIR=/opt/solar-site
+Environment=DEPLOY_KEY=/opt/home-apis/.ssh/deploy_key_solar
+# OnFailure= is added by a systemd drop-in once the notification channel is
+# chosen (see the homelab vault, solar-site pipeline reference).
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/solar-site

@@ -10,6 +10,7 @@ calendar events (port of the Deno `icloud-calendar-api`) and solar data.
 - `cmd/home-apis` – entry point; loads config (tzdata embedded for minimal containers).
 - `internal/config` – config loading (JSON file + env overrides).
 - `internal/server` – HTTP handler (`/health`, `/events`, `/solar`, `/kitchen`).
+- `internal/archive` – per-minute JSON day-files (see *Archive & publishing*).
 
 ## Endpoints
 
@@ -164,6 +165,9 @@ Absent or `null` keys use the default.
 | `solar_poll_seconds` | `SOLAR_POLL_SECONDS` | `60` (use `300` with `sems`) |
 | `sems_username` | `SEMS_USERNAME` | required for `sems` (read-only visitor account) |
 | `sems_password` | `SEMS_PASSWORD` | required for `sems` |
+| `archive_dir` | `ARCHIVE_DIR` | empty (archiving off) |
+| `archive_window_days` | `ARCHIVE_WINDOW_DAYS` | `30` (recurring backfill window) |
+| `site_repo_dir` | `SITE_REPO_DIR` | empty (publisher wiring note; paths live in the systemd unit) |
 
 ## Calendar expansion
 
@@ -317,7 +321,67 @@ events, auth on/off and solar source. `--version` prints the build version.
 
 Releases: pushing a tag `v*` runs `.github/workflows/release.yml` (vet, test,
 static build with `-X main.version=<tag>`) and publishes `home-apis`,
-`home-apis.sha256` and `install.sh` as GitHub release assets.
+`home-apis.sha256`, `install.sh` and `solar-publish.sh` as GitHub release assets.
+
+## Archive & publishing (solar.richert.li)
+
+When `archive_dir` is set, the SEMS source archives every history fetch as a
+per-minute JSON day-file and a systemd timer syncs them to the private
+`solar-site` repo, from which Vercel builds and serves solar.richert.li.
+
+**Day-file format** (`$archive_dir/YYYY-MM-DD.json`, mode 0600, written
+atomically via temp file + rename):
+
+```json
+{
+  "date": "2026-12-20",
+  "complete": false,
+  "pv_w":   {"06:12": 310, "06:13": 342},
+  "load_w": {"06:12": 280},
+  "pv_wh": 8200, "load_wh": 6100,
+  "fetched_at": "2026-12-20T11:35:02Z"
+}
+```
+
+- Minute keys are local wall clock (`HH:MM`) in the configured timezone.
+- **DST fall-back:** the repeated 02:00–03:00 hour gets a `#2` suffix
+  (`"02:30#2"`), so nothing is silently lost; spring-forward's missing hour
+  is just absent. An absent key is a minute without data — never a
+  fabricated zero; a measured 0 W is stored as 0.
+- `complete` is true only for days strictly before the local fetch date —
+  today can still grow. A past day fetched later is complete by definition.
+- Each fetch **replaces** the whole file (the latest SEMS+ curve is the
+  freshest view). `pv_wh`/`load_wh` are summed from the minutes (W·min/60).
+
+**History + archive in one fetch:** `sems.History` fetches the day curve
+once (`statisticsAndPreV2`, `timeScale: 1`), hands the raw minutes to the
+optional archive sink, then bins them for `/kitchen`. The poller and the
+`/kitchen` contract are unchanged. `sems.DayMinutes(ctx, date)` reads the
+same endpoint for an arbitrary date — that is what makes backfill possible
+(the endpoint accepts dates at least as far back as SEMS+ retention goes).
+
+**Backfill** (`internal/archive.Backfill`, CLI `--backfill-archive[=N]`):
+walks the last `archive_window_days` (or `=N` days for the one-time seed)
+ending today, skipping today itself, newest first; fetches every missing or
+incomplete day; one failing day never stops the walk; days the cloud has no
+data for are reported as skipped, real errors as failed. The CLI runs once
+and exits (it never starts the server): exit 0 clean, 1 with failures.
+Wait rules are the source's own (rejected login 15 min, `GY0429` 5 min).
+
+**Publisher** (`deploy/solar-publish.sh`, units `solar-publish.{service,timer}`):
+a oneshot service 4×/day (06:30/11:30/16:30/21:30 Europe/Zurich,
+`Persistent=true`) that, in the `/opt/solar-site` checkout: `git pull
+--rebase`, copies day-files whose **content** changed into `archive/`,
+commits and pushes them with the repo-scoped deploy key
+(`/opt/home-apis/.ssh/deploy_key_solar`). Read-only on the archive; no SEMS
+credentials involved. The timer is only enabled when the checkout exists.
+
+**Public side:** the private `githendrik/solar-site` repo keeps `archive/`
+as a permanent off-site backup (production *and* consumption — never
+served). Vercel runs `node build.mjs` with output directory `dist`: the
+build copies `site/index.html` and assembles `dist/data.json` (30-day
+window, daily `pv_wh`, `missing`/`partial` flags, today's 5-min bins).
+Only `dist/` is ever served.
 
 ## Operations
 
@@ -334,4 +398,14 @@ static build with `-X main.version=<tag>`) and publishes `home-apis`,
   to `/opt/home-apis/home-apis`, write the tag to `VERSION`, and
   `systemctl restart home-apis`.
 - **Config validation:** `port`, `max_events`, `kitchen_max_events`,
-  `cache_ttl_seconds` and `solar_poll_seconds` must be > 0, else startup fails.
+  `cache_ttl_seconds`, `solar_poll_seconds` and `archive_window_days` must
+  be > 0, else startup fails.
+- **Backfill / one-time seed:** with `archive_dir` configured,
+  `--backfill-archive` re-fetches missing/incomplete days of the configured
+  window; `--backfill-archive=N` fetches a deeper window (the first seed
+  uses the full SEMS+ retention depth). The service keeps running normally
+  alongside; the flag runs a one-shot process instead of the server.
+- **Publisher:** `systemctl status solar-publish.timer` /
+  `journalctl -u solar-publish`; a manual run is
+  `systemctl start solar-publish.service`. A no-op run exits 0 without
+  committing.

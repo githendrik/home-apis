@@ -11,5 +11,8 @@
   "solar_source": "fake",
   "solar_poll_seconds": 60,
   "sems_username": "read-only-visitor@example.com",
-  "sems_password": "only-used-with-solar_source-sems"
+  "sems_password": "only-used-with-solar_source-sems",
+  "archive_dir": "",
+  "archive_window_days": 30,
+  "site_repo_dir": ""
 }
