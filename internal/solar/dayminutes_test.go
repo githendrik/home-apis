@@ -2,8 +2,10 @@ package solar
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -118,6 +120,98 @@ func TestEmptyDataListIsNoData(t *testing.T) {
 		t.Fatalf("want a no-data error, got %v", err)
 	}
 }
+
+// recordingSink records upserts; implements solar's DayMinutesSink without
+// importing archive (which would cycle with the in-package test binary).
+type recordingSink struct {
+	mu    sync.Mutex
+	saved []*DayMinutes
+	err   error
+}
+
+func (r *recordingSink) UpsertFromDayMinutes(dm *DayMinutes, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	r.saved = append(r.saved, dm)
+	return nil
+}
+
+func newTestSemsSink(t *testing.T, f *fakeSems, password string, sink DayMinutesSink) (Source, *testClock) {
+	t.Helper()
+	clock := &testClock{t: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)}
+	return NewSems(SemsOptions{
+		Username: semsTestUser,
+		Password: password,
+		LoginURL: f.loginURL(),
+		HTTP:     f.srv.Client(),
+		Now:      clock.now,
+		Loc:      zurich(t),
+		Sink:     sink,
+	}), clock
+}
+
+func TestHistoryArchivesRawMinutes(t *testing.T) {
+	f := newFakeSems(t)
+	sink := &recordingSink{}
+	src, clock := newTestSemsSink(t, f, semsTestPassword, sink)
+	setMorning(clock)
+
+	h, err := semsHistory(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// history contract unchanged
+	if len(h.PV) != 3 || h.PVWh != 300 {
+		t.Fatalf("history changed: %+v", h)
+	}
+	// raw minutes archived from the same fetch
+	if len(sink.saved) != 1 {
+		t.Fatalf("sink got %d upserts, want 1", len(sink.saved))
+	}
+	dm := sink.saved[0]
+	if dm.Date != "2026-11-26" || wattsAt(t, dm.PV, "06:00") != 1200 || wattsAt(t, dm.Load, "06:00") != 500 {
+		t.Fatalf("archived minutes %+v", dm)
+	}
+}
+
+func TestHistoryArchivesEvenWhenSinkFails(t *testing.T) {
+	f := newFakeSems(t)
+	sink := &recordingSink{err: errors.New("disk full")}
+	src, clock := newTestSemsSink(t, f, semsTestPassword, sink)
+	setMorning(clock)
+
+	h, err := semsHistory(t, src)
+	if err != nil {
+		t.Fatalf("history must not fail over the archive: %v", err)
+	}
+	if len(h.PV) != 3 {
+		t.Fatalf("history %+v", h)
+	}
+}
+
+func TestMinutePointsCountBothFallBackDuplicates(t *testing.T) {
+	dm := &DayMinutes{
+		Date: "2026-10-25", // fall-back day in Europe/Zurich
+		PV:   map[string]*int{"02:30": ptrS(100), "02:30#2": ptrS(200)},
+		Load: map[string]*int{},
+	}
+	pv, load := dm.MinutePoints(zurich(t))
+	if len(pv) != 2 || len(load) != 0 {
+		t.Fatalf("points pv=%d load=%d, want 2/0", len(pv), len(load))
+	}
+	// energy: both wall-clock minutes count
+	h := History{Date: dm.Date}
+	day := time.Date(2026, 10, 25, 12, 0, 0, 0, zurich(t))
+	h.PV, h.PVWh = BuildHistory(pv, day, zurich(t), day)
+	if h.PVWh != 5 { // (100+200) W·min / 60 = 5 Wh
+		t.Fatalf("PVWh=%d, want 5", h.PVWh)
+	}
+}
+
+func ptrS(w int) *int { return &w }
 
 func TestFakeDayMinutesDeterministic(t *testing.T) {
 	// 12:00 Zurich.

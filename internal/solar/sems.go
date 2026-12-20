@@ -45,6 +45,7 @@ type SemsOptions struct {
 	HTTP     *http.Client
 	Now      func() time.Time
 	Loc      *time.Location // time zone of the flow's refreshTime
+	Sink     DayMinutesSink // optional: archives the raw minutes of each history fetch
 }
 
 type sems struct {
@@ -57,6 +58,7 @@ type sems struct {
 	station    string
 	waitUntil  time.Time
 	waitReason string
+	sink       DayMinutesSink
 }
 
 // NewSems returns a Source that reads the live power flow of the first
@@ -74,7 +76,7 @@ func NewSems(o SemsOptions) Source {
 	if o.Loc == nil {
 		o.Loc = time.UTC
 	}
-	return &sems{opts: o}
+	return &sems{opts: o, sink: o.Sink}
 }
 
 func (s *sems) Name() string { return "sems" }
@@ -103,7 +105,9 @@ func (s *sems) Read(ctx context.Context) (Snapshot, error) {
 	return s.snapshot(flow, now)
 }
 
-// History reads today's per-minute production and consumption curve and bins it.
+// History reads today's per-minute production and consumption curve and
+// bins it. The same fetch feeds the archive sink when one is configured —
+// one SEMS API call per tick, as before.
 func (s *sems) History(ctx context.Context) (History, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -113,49 +117,19 @@ func (s *sems) History(ctx context.Context) (History, error) {
 		return History{}, err
 	}
 	day := now.In(s.opts.Loc).Format("2006-01-02")
-	var resp struct {
-		DataList []struct {
-			Item      string `json:"item"`
-			PowerData []struct {
-				Tp    string `json:"tp"`
-				Power any    `json:"power"`
-			} `json:"powerData"`
-		} `json:"dataList"`
-	}
-	err := s.withSession(ctx, func() error {
-		body := map[string]any{
-			"stationId": s.station, "items": []string{"pSystem", "pConsum"},
-			"timeScale": 1, "timeZone": 1,
-			"startTime": day + " 00:00:00", "endTime": day + " 23:59:59",
-			"needDispatchLimit": true,
-		}
-		if err := s.call(ctx, http.MethodPost, s.api+"/sems-plant/api/v1/hems/power/statisticsAndPreV2", body, s.authHeaders(), &resp); err != nil {
-			return fmt.Errorf("sems history: %w", err)
-		}
-		return nil
-	})
-	s.noteWait(now, err)
+	dm, err := s.dayMinutes(ctx, day, false)
 	if err != nil {
 		return History{}, err
 	}
-
-	series := map[string][]MinutePoint{}
-	for _, d := range resp.DataList {
-		for _, p := range d.PowerData {
-			kw, ok := semsNumber(map[string]any{"v": p.Power}, "v")
-			if !ok {
-				continue
-			}
-			t, err := time.ParseInLocation("2006-01-02 15:04:05", p.Tp, s.opts.Loc)
-			if err != nil {
-				continue
-			}
-			series[d.Item] = append(series[d.Item], MinutePoint{At: t, W: kw * 1000})
+	if s.sink != nil {
+		if err := s.sink.UpsertFromDayMinutes(dm, now); err != nil {
+			slog.Warn("sems archive upsert failed", "err", err)
 		}
 	}
+	pv, load := dm.MinutePoints(s.opts.Loc)
 	h := History{Date: day, UpdatedAt: now}
-	h.PV, h.PVWh = BuildHistory(series["pSystem"], now, s.opts.Loc, now)
-	h.Load, h.LoadWh = BuildHistory(series["pConsum"], now, s.opts.Loc, now)
+	h.PV, h.PVWh = BuildHistory(pv, now, s.opts.Loc, now)
+	h.Load, h.LoadWh = BuildHistory(load, now, s.opts.Loc, now)
 	return h, nil
 }
 
@@ -169,6 +143,13 @@ func (s *sems) DayMinutes(ctx context.Context, date string) (*DayMinutes, error)
 	if _, err := time.ParseInLocation("2006-01-02", date, s.opts.Loc); err != nil {
 		return nil, fmt.Errorf("sems day minutes: bad date %q", date)
 	}
+	return s.dayMinutes(ctx, date, true)
+}
+
+// dayMinutes performs the fetch; s.mu must be held. requireData errors on
+// an empty response (arbitrary-date fetches say "no data"), while History
+// tolerates it — an early-morning today can have no points yet.
+func (s *sems) dayMinutes(ctx context.Context, date string, requireData bool) (*DayMinutes, error) {
 	now := s.opts.Now()
 	if err := s.waitErr(now); err != nil {
 		return nil, err
@@ -192,7 +173,7 @@ func (s *sems) DayMinutes(ctx context.Context, date string) (*DayMinutes, error)
 	if err != nil {
 		return nil, err
 	}
-	if len(resp.DataList) == 0 {
+	if requireData && len(resp.DataList) == 0 {
 		return nil, fmt.Errorf("sems day minutes: no data for %s", date)
 	}
 	return parseDayMinutes(date, s.opts.Loc, resp.DataList), nil

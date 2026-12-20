@@ -3,6 +3,8 @@ package solar
 import (
 	"context"
 	"math"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -20,6 +22,13 @@ type DayMinutes struct {
 // data for an arbitrary date (today, or a past day within SEMS+ retention).
 type DayMinutesSource interface {
 	DayMinutes(ctx context.Context, date string) (*DayMinutes, error)
+}
+
+// DayMinutesSink receives the raw per-minute data behind every History
+// fetch (implemented by the archive store). A failing sink must never
+// break the history itself.
+type DayMinutesSink interface {
+	UpsertFromDayMinutes(dm *DayMinutes, now time.Time) error
 }
 
 // semsStatsRow is one series of a statisticsAndPreV2 response.
@@ -67,4 +76,42 @@ func parseDayMinutes(date string, loc *time.Location, rows []semsStatsRow) *DayM
 		}
 	}
 	return dm
+}
+
+// MinutePoints expands the per-minute maps into time-stamped points for
+// BuildHistory. The "#2" fall-back duplicate resolves to the same instant
+// as its base minute — harmless: both wall-clock minutes still count
+// toward the energy total, which is what a 25-hour day should do.
+func (dm *DayMinutes) MinutePoints(loc *time.Location) (pv, load []MinutePoint) {
+	day, err := time.ParseInLocation("2006-01-02", dm.Date, loc)
+	if err != nil {
+		return nil, nil
+	}
+	minuteTime := func(key string) time.Time {
+		t, err := time.ParseInLocation("15:04", strings.TrimSuffix(key, "#2"), loc)
+		if err != nil {
+			return time.Time{}
+		}
+		return time.Date(day.Year(), day.Month(), day.Day(), t.Hour(), t.Minute(), 0, 0, loc)
+	}
+	add := func(m map[string]*int) []MinutePoint {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var pts []MinutePoint
+		for _, k := range keys {
+			if m[k] == nil {
+				continue
+			}
+			at := minuteTime(k)
+			if at.IsZero() {
+				continue
+			}
+			pts = append(pts, MinutePoint{At: at, W: float64(*m[k])})
+		}
+		return pts
+	}
+	return add(dm.PV), add(dm.Load)
 }

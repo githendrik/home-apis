@@ -14,6 +14,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/githendrik/home-apis/internal/archive"
 	"github.com/githendrik/home-apis/internal/calendar"
 	"github.com/githendrik/home-apis/internal/config"
 	"github.com/githendrik/home-apis/internal/server"
@@ -129,11 +130,15 @@ func dumpEvents(cfg config.Config) error {
 
 func newSolarSource(cfg config.Config) solar.Source {
 	if cfg.SolarSource == "sems" {
-		return solar.NewSems(solar.SemsOptions{
+		opts := solar.SemsOptions{
 			Username: cfg.SemsUsername,
 			Password: cfg.SemsPassword,
 			Loc:      cfg.Timezone,
-		})
+		}
+		if cfg.ArchiveDir != "" {
+			opts.Sink = &archive.Store{Dir: cfg.ArchiveDir, Loc: cfg.Timezone}
+		}
+		return solar.NewSems(opts)
 	}
 	return solar.NewFake(time.Now, cfg.Timezone)
 }
