@@ -30,6 +30,23 @@ func TestLoadDefaults(t *testing.T) {
 		c.Timezone.String() != "Europe/Zurich" || c.APIToken != "" {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
+	// archive features default to off / 30-day window
+	if c.ArchiveDir != "" || c.SiteRepoDir != "" || c.ArchiveWindowDays != 30 {
+		t.Fatalf("unexpected archive defaults: %+v", c)
+	}
+}
+
+func TestArchiveConfig(t *testing.T) {
+	p := writeFile(t, `{"icloud_username":"u","icloud_app_password":"p",
+		"archive_dir":"/opt/home-apis/archive","archive_window_days":45,"site_repo_dir":"/opt/solar-site"}`)
+	env := map[string]string{"ARCHIVE_WINDOW_DAYS": "60"}
+	c, err := Load([]string{"--config", p}, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ArchiveDir != "/opt/home-apis/archive" || c.SiteRepoDir != "/opt/solar-site" || c.ArchiveWindowDays != 60 {
+		t.Fatalf("unexpected archive config: %+v", c)
+	}
 }
 
 func TestNonPositiveValuesRejected(t *testing.T) {

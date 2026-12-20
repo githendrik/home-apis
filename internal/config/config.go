@@ -25,6 +25,9 @@ type Config struct {
 	SolarSource       string
 	SemsUsername      string
 	SemsPassword      string
+	ArchiveDir        string // "" = archiving off
+	ArchiveWindowDays int    // recurring backfill window; seed may go deeper
+	SiteRepoDir       string // solar-site checkout for the publisher; "" = publisher off
 }
 
 // fileConfig uses pointers so that absent and null both mean "use default".
@@ -42,6 +45,9 @@ type fileConfig struct {
 	SolarPollSeconds  *int    `json:"solar_poll_seconds"`
 	SemsUsername      *string `json:"sems_username"`
 	SemsPassword      *string `json:"sems_password"`
+	ArchiveDir        *string `json:"archive_dir"`
+	ArchiveWindowDays *int    `json:"archive_window_days"`
+	SiteRepoDir       *string `json:"site_repo_dir"`
 }
 
 // Load reads config. args excludes the program name. Env vars override the file.
@@ -103,6 +109,9 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		SolarSource:       str("SOLAR_SOURCE", f.SolarSource, "fake"),
 		SemsUsername:      str("SEMS_USERNAME", f.SemsUsername, ""),
 		SemsPassword:      str("SEMS_PASSWORD", f.SemsPassword, ""),
+		ArchiveDir:        str("ARCHIVE_DIR", f.ArchiveDir, ""),
+		ArchiveWindowDays: num("ARCHIVE_WINDOW_DAYS", f.ArchiveWindowDays, 30),
+		SiteRepoDir:       str("SITE_REPO_DIR", f.SiteRepoDir, ""),
 	}
 	if firstErr != nil {
 		return Config{}, firstErr
@@ -119,6 +128,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	}{
 		{"port", c.Port}, {"max_events", c.MaxEvents}, {"kitchen_max_events", c.KitchenMaxEvents},
 		{"cache_ttl_seconds", c.CacheTTLSeconds}, {"solar_poll_seconds", c.SolarPollSeconds},
+		{"archive_window_days", c.ArchiveWindowDays},
 	} {
 		if p.v <= 0 {
 			return Config{}, fmt.Errorf("%s must be > 0, got %d", p.name, p.v)
