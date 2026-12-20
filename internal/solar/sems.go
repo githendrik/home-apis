@@ -35,6 +35,9 @@ const (
 var (
 	errSemsTokenExpired = errors.New("sems: token expired")
 	errSemsRateLimited  = errors.New("sems: rate limited")
+	// ErrNoData marks a day the source has no curve for (before the plant
+	// existed, or beyond retention) — a legitimate empty, not a failure.
+	ErrNoData = errors.New("no data")
 )
 
 // SemsOptions configures NewSems. LoginURL, HTTP and Now have defaults.
@@ -174,7 +177,7 @@ func (s *sems) dayMinutes(ctx context.Context, date string, requireData bool) (*
 		return nil, err
 	}
 	if requireData && len(resp.DataList) == 0 {
-		return nil, fmt.Errorf("sems day minutes: no data for %s", date)
+		return nil, fmt.Errorf("sems day minutes: %w for %s", ErrNoData, date)
 	}
 	return parseDayMinutes(date, s.opts.Loc, resp.DataList), nil
 }

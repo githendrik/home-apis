@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -27,6 +30,11 @@ func main() {
 	args, dump := stripFlag(os.Args[1:], "--dump-events")
 	args, dumpSolarFlag := stripFlag(args, "--dump-solar")
 	args, showVersion := stripFlag(args, "--version")
+	args, backfillDepth, backfillAsked, bfErr := stripBackfillFlag(args)
+	if bfErr != nil {
+		fmt.Fprintln(os.Stderr, bfErr)
+		os.Exit(2)
+	}
 	if showVersion {
 		fmt.Println(version)
 		return
@@ -35,6 +43,13 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "config error:", err)
 		os.Exit(1)
+	}
+	if backfillAsked {
+		if err := runBackfill(cfg, backfillDepth); err != nil {
+			fmt.Fprintln(os.Stderr, "backfill:", err)
+			os.Exit(1)
+		}
+		return
 	}
 	if dumpSolarFlag {
 		slog.SetLogLoggerLevel(slog.LevelDebug)
@@ -109,6 +124,73 @@ func stripFlag(args []string, name string) ([]string, bool) {
 		out = append(out, a)
 	}
 	return out, found
+}
+
+// stripBackfillFlag removes --backfill-archive (window from config) or
+// --backfill-archive=N (explicit depth, for the one-time seed) and returns
+// the remaining args, the explicit depth (-1 when none), and presence.
+// A malformed depth is an error, never a silent fallback.
+func stripBackfillFlag(args []string) ([]string, int, bool, error) {
+	var out []string
+	present, depth := false, -1
+	for _, a := range args {
+		if a == "--backfill-archive" {
+			present = true
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--backfill-archive="); ok {
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return nil, 0, false, fmt.Errorf("--backfill-archive=%q must be a positive day count", v)
+			}
+			present, depth = true, n
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, depth, present, nil
+}
+
+// runBackfill fetches every missing/incomplete day in the window — or at an
+// explicit depth, for the one-time full-retention seed — and exits; the
+// server never starts.
+func runBackfill(cfg config.Config, depth int) error {
+	if cfg.ArchiveDir == "" {
+		return errors.New("archive_dir is not configured")
+	}
+	dms, ok := newSolarSource(cfg).(solar.DayMinutesSource)
+	if !ok {
+		return fmt.Errorf("solar source %q cannot fetch past days", cfg.SolarSource)
+	}
+	st := &archive.Store{Dir: cfg.ArchiveDir, Loc: cfg.Timezone}
+	window := depth
+	if window <= 0 {
+		window = cfg.ArchiveWindowDays
+	}
+	today := time.Now().In(cfg.Timezone).Format("2006-01-02")
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	rep, err := archive.Backfill(ctx, st, dms, window, today)
+	if err != nil {
+		return fmt.Errorf("backfill stopped: %w (report: %s)", err, rep)
+	}
+	slog.Info("archive backfill done", "report", rep.String())
+	for _, d := range rep.Skipped {
+		slog.Info("no data in SEMS+, skipped", "date", d)
+	}
+	failed := make([]string, 0, len(rep.Failed))
+	for d := range rep.Failed {
+		failed = append(failed, d)
+	}
+	sort.Strings(failed)
+	for _, d := range failed {
+		slog.Warn("backfill failed", "date", d, "err", rep.Failed[d])
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%d day(s) failed", len(failed))
+	}
+	return nil
 }
 
 // dumpEvents fetches the calendar once and prints the /events JSON (debug aid).
