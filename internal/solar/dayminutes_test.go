@@ -121,6 +121,20 @@ func TestEmptyDataListIsNoData(t *testing.T) {
 	}
 }
 
+// A null envelope data (no dataList at all — the shape the Task-1 probe
+// confirmed SEMS+ uses for dates before the plant existed) is "no data";
+// backfill must treat it as skipped, not failed.
+func TestNullEnvelopeDataIsNoData(t *testing.T) {
+	f := newFakeSems(t)
+	src, _ := newTestSems(t, f, semsTestPassword)
+	f.statsCodes = []string{"00000"}
+
+	_, err := dayMinutesOf(t, src, "2026-11-13")
+	if err == nil || !errors.Is(err, ErrNoData) {
+		t.Fatalf("want ErrNoData, got %v", err)
+	}
+}
+
 // recordingSink records upserts; implements solar's DayMinutesSink without
 // importing archive (which would cycle with the in-package test binary).
 type recordingSink struct {

@@ -16,10 +16,34 @@ type Report struct {
 	Failed  map[string]string // day → error
 }
 
+// sleepUntil is the wait seam; tests replace it to avoid real sleeping.
+var sleepUntil = func(ctx context.Context, until time.Time) error {
+	t := time.NewTimer(time.Until(until))
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// waitOf reports the source's active cooldown, when it exposes one.
+func waitOf(src solar.DayMinutesSource) (time.Time, bool) {
+	wc, ok := src.(solar.WaitChecker)
+	if !ok {
+		return time.Time{}, false
+	}
+	return wc.WaitActive()
+}
+
 // Backfill fetches every target day (see Store.BackfillTargets) newest
-// first and upserts it. One failing day never stops the walk: the source's
-// own wait rules throttle retries, so none are added here. A cancelled
-// context stops the run and is returned as the error.
+// first and upserts it. One failing day never stops the walk: no retries
+// are added beyond the source's own rules. When the source reports an
+// active cooldown, the walk waits it out once and retries that day; a
+// failure that survives the cooldown means session-level trouble, and the
+// walk stops cleanly (its report still describes what happened). A
+// cancelled context stops the run and is returned as the error.
 func Backfill(ctx context.Context, st *Store, src solar.DayMinutesSource, window int, today string) (Report, error) {
 	rep := Report{Failed: map[string]string{}}
 	for _, date := range st.BackfillTargets(window, today) {
@@ -27,11 +51,25 @@ func Backfill(ctx context.Context, st *Store, src solar.DayMinutesSource, window
 			return rep, ctx.Err()
 		}
 		dm, err := src.DayMinutes(ctx, date)
+		waited := false
 		if err != nil {
-			if errors.Is(err, solar.ErrNoData) {
+			if until, active := waitOf(src); active {
+				waited = true
+				if werr := sleepUntil(ctx, until); werr != nil {
+					return rep, werr
+				}
+				dm, err = src.DayMinutes(ctx, date)
+			}
+		}
+		if err != nil {
+			switch {
+			case errors.Is(err, solar.ErrNoData):
 				rep.Skipped = append(rep.Skipped, date)
-			} else {
+			default:
 				rep.Failed[date] = err.Error()
+			}
+			if waited && !errors.Is(err, solar.ErrNoData) {
+				return rep, fmt.Errorf("source still failing after its cooldown (last error: %v)", err)
 			}
 			continue
 		}

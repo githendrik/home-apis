@@ -11,11 +11,18 @@ set -euo pipefail
 ARCHIVE_DIR="${ARCHIVE_DIR:-/opt/home-apis/archive}"
 SITE_REPO_DIR="${SITE_REPO_DIR:-/opt/solar-site}"
 DEPLOY_KEY="${DEPLOY_KEY:-/opt/home-apis/.ssh/deploy_key_solar}"
+KNOWN_HOSTS="${KNOWN_HOSTS:-/opt/home-apis/.ssh/known_hosts}"
 BRANCH="${BRANCH:-main}"
 
 cd "$SITE_REPO_DIR"
 
-export GIT_SSH_COMMAND="ssh -i $DEPLOY_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+# A previous run killed between copy and commit leaves staged/unstaged
+# copies behind, which would make the rebase below refuse; drop them (the
+# copies happen again after the pull).
+git restore --source=HEAD --staged --worktree -- archive/ 2>/dev/null || true
+
+export GIT_SSH_COMMAND="ssh -i $DEPLOY_KEY -o IdentitiesOnly=yes \
+ -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$KNOWN_HOSTS"
 git pull --rebase origin "$BRANCH"
 
 # Copy day-files whose content differs (content compare, not mtime: the
@@ -37,5 +44,8 @@ if [ "$changed" -eq 0 ]; then
 fi
 
 git add archive/
-git commit -m "archive: sync $(date +%F)"
+# Inline identity: a fresh root clone has none, and the commit must not
+# depend on CT-local git config.
+git -c user.name="solar-publish" -c user.email="solar-publish@$(hostname)" \
+	commit -m "archive: sync $(date +%F)"
 git push origin "$BRANCH"

@@ -1,9 +1,14 @@
+# NOTE: install.sh embeds a byte-identical copy of this file. Keep the two
+# in sync (unit duplication is deliberate: the installer must work standalone).
 [Unit]
 Description=publish the PV archive to solar.richert.li four times a day
 
 [Timer]
-OnCalendar=*-*-* 06:30,11:30,16:30,21:30
-Timezone=Europe/Zurich
+# The CT runs on Europe/Zurich local time; OnCalendar evaluates locally.
+OnCalendar=*-*-* 06:30
+OnCalendar=*-*-* 11:30
+OnCalendar=*-*-* 16:30
+OnCalendar=*-*-* 21:30
 Persistent=true
 Unit=solar-publish.service
 

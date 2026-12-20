@@ -1,0 +1,23 @@
+[Unit]
+Description=solar-backfill — re-fetch missing/incomplete archive day-files
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/home-apis/home-apis --config /opt/home-apis/config.json --backfill-archive
+# This is the self-healing trigger: yesterday's file stays incomplete until
+# a post-midnight fetch completes it, and outage holes heal here. Runs
+# before the first publisher push of the day so healed days go out with
+# the morning publish. Shares the SEMS+ account with the poller; a
+# rate limit in one process is invisible to the other (both wait
+# independently on their own cooldowns).
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/home-apis
+
+[Install]
+WantedBy=multi-user.target

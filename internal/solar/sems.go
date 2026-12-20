@@ -35,6 +35,7 @@ const (
 var (
 	errSemsTokenExpired = errors.New("sems: token expired")
 	errSemsRateLimited  = errors.New("sems: rate limited")
+	errNoEnvelopeData   = errors.New("response without data")
 	// ErrNoData marks a day the source has no curve for (before the plant
 	// existed, or beyond retention) — a legitimate empty, not a failure.
 	ErrNoData = errors.New("no data")
@@ -149,6 +150,14 @@ func (s *sems) DayMinutes(ctx context.Context, date string) (*DayMinutes, error)
 	return s.dayMinutes(ctx, date, true)
 }
 
+// WaitActive reports an active cooldown (rate limit, rejected login) so a
+// backfill walk can wait it out instead of burning through its window.
+func (s *sems) WaitActive() (until time.Time, active bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.waitUntil, s.opts.Now().Before(s.waitUntil)
+}
+
 // dayMinutes performs the fetch; s.mu must be held. requireData errors on
 // an empty response (arbitrary-date fetches say "no data"), while History
 // tolerates it — an early-morning today can have no points yet.
@@ -174,6 +183,11 @@ func (s *sems) dayMinutes(ctx context.Context, date string, requireData bool) (*
 	})
 	s.noteWait(now, err)
 	if err != nil {
+		// A null envelope with a success code is how SEMS+ answers dates
+		// before the plant existed (Task-1 probe): no data, not a failure.
+		if requireData && errors.Is(err, errNoEnvelopeData) {
+			return nil, fmt.Errorf("sems day minutes: %w for %s", ErrNoData, date)
+		}
 		return nil, err
 	}
 	if requireData && len(resp.DataList) == 0 {
@@ -383,7 +397,7 @@ func (s *sems) call(ctx context.Context, method, rawURL string, body any, header
 		return &semsCodeError{code: code, desc: desc}
 	}
 	if len(env.Data) == 0 || string(env.Data) == "null" {
-		return errors.New("response without data")
+		return errNoEnvelopeData
 	}
 	return json.Unmarshal(env.Data, out)
 }

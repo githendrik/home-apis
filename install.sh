@@ -55,7 +55,10 @@ if [ ! -f "$INSTALL_DIR/config.json" ]; then
   "timezone": "Europe/Zurich",
   "kitchen_max_events": 5,
   "solar_source": "fake",
-  "solar_poll_seconds": 60
+  "solar_poll_seconds": 60,
+  "archive_dir": "",
+  "archive_window_days": 30,
+  "site_repo_dir": ""
 }
 CONF
   chmod 600 "$INSTALL_DIR/config.json"
@@ -95,11 +98,14 @@ if [ -n "$INSTALLED_VERSION" ]; then
   echo "==> Upgrading from ${INSTALLED_VERSION} to ${LATEST}..."
 fi
 
-# ── solar publisher (day-file sync to the solar-site repo) ─────────────────
+# ── solar publisher + daily backfill ────────────────────────────────────────
 echo "==> Installing solar-publish..."
-curl -fsSL "https://github.com/${REPO}/releases/download/${LATEST}/solar-publish.sh" \
-  -o "$INSTALL_DIR/solar-publish.sh"
-chmod +x "$INSTALL_DIR/solar-publish.sh"
+if curl -fsSL "https://github.com/${REPO}/releases/download/${LATEST}/solar-publish.sh" \
+  -o "$INSTALL_DIR/solar-publish.sh"; then
+  chmod +x "$INSTALL_DIR/solar-publish.sh"
+else
+  echo "!! solar-publish.sh download failed; publisher NOT installed (binary upgrade already done)" >&2
+fi
 
 cat > /etc/systemd/system/solar-publish.service <<'EOF'
 [Unit]
@@ -109,10 +115,11 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/home-apis/deploy/solar-publish.sh
+ExecStart=/opt/home-apis/solar-publish.sh
 Environment=ARCHIVE_DIR=/opt/home-apis/archive
 Environment=SITE_REPO_DIR=/opt/solar-site
 Environment=DEPLOY_KEY=/opt/home-apis/.ssh/deploy_key_solar
+Environment=KNOWN_HOSTS=/opt/home-apis/.ssh/known_hosts
 # OnFailure= is added by a systemd drop-in once the notification channel is
 # chosen (see the homelab vault, solar-site pipeline reference).
 
@@ -120,7 +127,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=true
-ReadWritePaths=/opt/solar-site
+# "-" keeps the unit startable before the solar-site checkout exists.
+ReadWritePaths=-/opt/solar-site
 EOF
 
 cat > /etc/systemd/system/solar-publish.timer <<'EOF'
@@ -128,8 +136,11 @@ cat > /etc/systemd/system/solar-publish.timer <<'EOF'
 Description=publish the PV archive to solar.richert.li four times a day
 
 [Timer]
-OnCalendar=*-*-* 06:30,11:30,16:30,21:30
-Timezone=Europe/Zurich
+# The CT runs on Europe/Zurich local time; OnCalendar evaluates locally.
+OnCalendar=*-*-* 06:30
+OnCalendar=*-*-* 11:30
+OnCalendar=*-*-* 16:30
+OnCalendar=*-*-* 21:30
 Persistent=true
 Unit=solar-publish.service
 
@@ -137,16 +148,63 @@ Unit=solar-publish.service
 WantedBy=timers.target
 EOF
 
+cat > /etc/systemd/system/solar-backfill.service <<'EOF'
+[Unit]
+Description=solar-backfill — re-fetch missing/incomplete archive day-files
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/home-apis/home-apis --config /opt/home-apis/config.json --backfill-archive
+# This is the self-healing trigger: yesterday's file stays incomplete until
+# a post-midnight fetch completes it, and outage holes heal here. Runs
+# before the first publisher push of the day so healed days go out with
+# the morning publish.
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+ReadWritePaths=/opt/home-apis
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/systemd/system/solar-backfill.timer <<'EOF'
+[Unit]
+Description=heal archive gaps once a day, before the morning publish
+
+[Timer]
+OnCalendar=*-*-* 05:00
+Persistent=true
+Unit=solar-backfill.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl daemon-reload
+
+# archive_dir on => heal gaps daily; the checkout existing => publish 4x/day.
+ARCHIVE_ON=$(python3 -c 'import json; print("yes" if json.load(open("/opt/home-apis/config.json")).get("archive_dir") else "")' 2>/dev/null || true)
+if [ -n "$ARCHIVE_ON" ]; then
+  systemctl enable --now solar-backfill.timer
+  echo "==> solar-backfill timer enabled (daily 05:00 local)"
+else
+  echo "==> archive_dir not configured; solar-backfill timer NOT enabled."
+fi
 
 if [ -d "/opt/solar-site/.git" ]; then
   command -v git >/dev/null 2>&1 || { echo "==> Installing git..."; apt-get update -qq; apt-get install -y -qq git; }
   systemctl enable --now solar-publish.timer
-  echo "==> solar-publish timer enabled (06:30/11:30/16:30/21:30 Europe/Zurich)"
+  echo "==> solar-publish timer enabled (06:30/11:30/16:30/21:30 local)"
 else
   echo "==> solar-site repo not checked out; solar-publish timer NOT enabled."
   echo "    To enable: clone git@github.com:githendrik/solar-site.git to /opt/solar-site"
-  echo "    (deploy key at /opt/home-apis/.ssh/deploy_key_solar), then run:"
+  echo "    (deploy key at /opt/home-apis/.ssh/deploy_key_solar, GitHub host keys pinned"
+  echo "    at /opt/home-apis/.ssh/known_hosts), then run:"
   echo "    systemctl enable --now solar-publish.timer"
 fi
 

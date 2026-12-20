@@ -361,20 +361,37 @@ same endpoint for an arbitrary date — that is what makes backfill possible
 (the endpoint accepts dates at least as far back as SEMS+ retention goes).
 
 **Backfill** (`internal/archive.Backfill`, CLI `--backfill-archive[=N]`):
-walks the last `archive_window_days` (or `=N` days for the one-time seed)
-ending today, skipping today itself, newest first; fetches every missing or
-incomplete day; one failing day never stops the walk; days the cloud has no
-data for are reported as skipped, real errors as failed. The CLI runs once
-and exits (it never starts the server): exit 0 clean, 1 with failures.
-Wait rules are the source's own (rejected login 15 min, `GY0429` 5 min).
+walks the last `archive_window_days` (or `=N` days for the one-time seed —
+**N includes today**, so `=N` fetches N−1 past days) ending today, skipping
+today itself, newest first; fetches every missing or incomplete day; one
+failing day never stops the walk; days the cloud has no data for are
+reported as skipped, real errors as failed. When the source reports an
+active cooldown (rate limit, rejected login), the walk waits it out once
+and retries that day; a failure that survives the cooldown stops the walk
+cleanly (session-level trouble is not something to crawl through one
+cooldown per day). Days without data are HTTP 200 with an empty
+`dataList` (SEMS+ shape confirmed by the Task-1 probe on 2026-12-20) —
+classified as skipped, never failed. The CLI runs once and exits (it never
+starts the server): exit 0 clean, 1 with failures. Wait rules are the
+source's own (rejected login 15 min, `GY0429` 5 min).
+
+**Self-healing trigger:** `solar-backfill.timer` runs `--backfill-archive`
+daily at 05:00 local (`Persistent=true`) — that is what completes
+yesterday's file after midnight and heals outage holes, ahead of the
+morning publish. The installer enables it when `archive_dir` is set.
 
 **Publisher** (`deploy/solar-publish.sh`, units `solar-publish.{service,timer}`):
-a oneshot service 4×/day (06:30/11:30/16:30/21:30 Europe/Zurich,
-`Persistent=true`) that, in the `/opt/solar-site` checkout: `git pull
---rebase`, copies day-files whose **content** changed into `archive/`,
-commits and pushes them with the repo-scoped deploy key
-(`/opt/home-apis/.ssh/deploy_key_solar`). Read-only on the archive; no SEMS
-credentials involved. The timer is only enabled when the checkout exists.
+a oneshot service 4×/day (06:30/11:30/16:30/21:30 CT-local time — the CT
+must run on Europe/Zurich; there is no `Timezone=` key in `[Timer]`),
+`Persistent=true`) that, in the `/opt/solar-site` checkout: drops any
+uncommitted leftovers from a killed run, `git pull --rebase`, copies
+day-files whose **content** changed into `archive/`, commits (inline git
+identity — a fresh root clone has none) and pushes them with the
+repo-scoped deploy key (`/opt/home-apis/.ssh/deploy_key_solar`) against
+pinned GitHub host keys (`StrictHostKeyChecking=yes`,
+`UserKnownHostsFile=/opt/home-apis/.ssh/known_hosts`). Read-only on the
+archive; no SEMS credentials involved. The timer is only enabled when the
+checkout exists.
 
 **Public side:** the private `githendrik/solar-site` repo keeps `archive/`
 as a permanent off-site backup (production *and* consumption — never

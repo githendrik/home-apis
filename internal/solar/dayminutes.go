@@ -31,6 +31,13 @@ type DayMinutesSink interface {
 	UpsertFromDayMinutes(dm *DayMinutes, now time.Time) error
 }
 
+// WaitChecker is implemented by sources with cooldown rules (rate limits,
+// rejected logins); a backfill walk uses it to wait out an active cooldown
+// instead of turning the rest of the window into instant failures.
+type WaitChecker interface {
+	WaitActive() (until time.Time, active bool)
+}
+
 // semsStatsRow is one series of a statisticsAndPreV2 response.
 type semsStatsRow struct {
 	Item      string `json:"item"`

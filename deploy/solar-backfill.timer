@@ -1,0 +1,10 @@
+[Unit]
+Description=heal archive gaps once a day, before the morning publish
+
+[Timer]
+OnCalendar=*-*-* 05:00
+Persistent=true
+Unit=solar-backfill.service
+
+[Install]
+WantedBy=timers.target

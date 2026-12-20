@@ -56,6 +56,7 @@ that the owner can revisit.
 | History fetched at most every 5 min, independent of `solar_poll_seconds` | One ~1440-point response per call; SEMS updates once a minute anyway | Agent |
 | A rate limit / rejected login from either SEMS call pauses both | The limit is per account | Agent |
 | History only for `shift=0` and only when dated today | The night screen has no chart; yesterday's curve must not show after midnight | Agent |
+| On fall-back days both wall-clock duplicates of a minute count toward `pv_wh`/`load_wh` (2026-12-20; previously the second was dropped) | Honest energy totals; the panel chart is unaffected — the repeated 02:00–03:00 hour lies outside its 06:00–22:00 window | Agent |
 
 ## Units and conventions
 
