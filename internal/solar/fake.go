@@ -2,6 +2,7 @@ package solar
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"time"
 )
@@ -103,4 +104,35 @@ func socAt(h float64) int {
 		v = 95 - 75*(h+9)/15
 	}
 	return int(math.Round(math.Max(0, math.Min(100, v))))
+}
+
+// DayMinutes: deterministic per-minute data for one date. Past days cover
+// every wall-clock minute (including the repeated fall-back hour as "#2"
+// keys); today runs from local midnight to now; future dates are errors.
+func (f *fake) DayMinutes(ctx context.Context, date string) (*DayMinutes, error) {
+	d, err := time.ParseInLocation("2006-01-02", date, f.loc)
+	if err != nil {
+		return nil, fmt.Errorf("fake: bad date %q", date)
+	}
+	today := f.now().In(f.loc).Format("2006-01-02")
+	if date > today {
+		return nil, fmt.Errorf("fake: %s is in the future", date)
+	}
+	midnight := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, f.loc)
+	end := midnight.AddDate(0, 0, 1)
+	if date == today {
+		end = f.now()
+	}
+	dm := &DayMinutes{Date: date, PV: map[string]*int{}, Load: map[string]*int{}}
+	for m := midnight; m.Before(end); m = m.Add(time.Minute) {
+		lm := m.In(f.loc)
+		h := float64(lm.Hour()) + float64(lm.Minute())/60
+		pv, load := int(math.Round(fakePV(h, lm.YearDay()))), int(math.Round(fakeLoad(h)))
+		key := lm.Format("15:04")
+		if _, dup := dm.PV[key]; dup {
+			key += "#2"
+		}
+		dm.PV[key], dm.Load[key] = &pv, &load
+	}
+	return dm, nil
 }

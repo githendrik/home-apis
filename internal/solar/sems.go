@@ -159,6 +159,45 @@ func (s *sems) History(ctx context.Context) (History, error) {
 	return h, nil
 }
 
+// DayMinutes reads one day's per-minute production and consumption curve.
+// Unlike History it takes an arbitrary date, so past days can be archived
+// and backfilled; request shape and error handling mirror History.
+func (s *sems) DayMinutes(ctx context.Context, date string) (*DayMinutes, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, err := time.ParseInLocation("2006-01-02", date, s.opts.Loc); err != nil {
+		return nil, fmt.Errorf("sems day minutes: bad date %q", date)
+	}
+	now := s.opts.Now()
+	if err := s.waitErr(now); err != nil {
+		return nil, err
+	}
+	var resp struct {
+		DataList []semsStatsRow `json:"dataList"`
+	}
+	err := s.withSession(ctx, func() error {
+		body := map[string]any{
+			"stationId": s.station, "items": []string{"pSystem", "pConsum"},
+			"timeScale": 1, "timeZone": 1,
+			"startTime": date + " 00:00:00", "endTime": date + " 23:59:59",
+			"needDispatchLimit": true,
+		}
+		if err := s.call(ctx, http.MethodPost, s.api+"/sems-plant/api/v1/hems/power/statisticsAndPreV2", body, s.authHeaders(), &resp); err != nil {
+			return fmt.Errorf("sems day minutes: %w", err)
+		}
+		return nil
+	})
+	s.noteWait(now, err)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.DataList) == 0 {
+		return nil, fmt.Errorf("sems day minutes: no data for %s", date)
+	}
+	return parseDayMinutes(date, s.opts.Loc, resp.DataList), nil
+}
+
 func (s *sems) waitErr(now time.Time) error {
 	if now.Before(s.waitUntil) {
 		return fmt.Errorf("sems: %s, next attempt after %s",

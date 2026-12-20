@@ -42,6 +42,7 @@ type fakeSems struct {
 	statsCalls    int
 	statsCodes    []string // consumed one per statistics call; "" = success
 	statsBody     map[string]any
+	statsData     any // when set, served verbatim as the statistics response data
 }
 
 func newFakeSems(t *testing.T) *fakeSems {
@@ -192,6 +193,10 @@ func (f *fakeSems) statistics(w http.ResponseWriter, r *http.Request) {
 			writeSems(w, code, nil)
 			return
 		}
+	}
+	if f.statsData != nil {
+		writeSems(w, "00000", f.statsData)
+		return
 	}
 	day := strings.Fields(fmt.Sprint(f.statsBody["startTime"]))[0]
 	series := func(item string, kw float64) map[string]any {
