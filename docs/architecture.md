@@ -381,8 +381,11 @@ yesterday's file after midnight and heals outage holes, ahead of the
 morning publish. The installer enables it when `archive_dir` is set.
 
 **Publisher** (`deploy/solar-publish.sh`, units `solar-publish.{service,timer}`):
-a oneshot service 4×/day (06:30/11:30/16:30/21:30 CT-local time — the CT
-must run on Europe/Zurich; there is no `Timezone=` key in `[Timer]`),
+a oneshot service hourly at :30 from 06:30 through 21:30 CT-local time
+(`OnCalendar=*-*-* 06..21:30:00`, 16 fires/day — the CT must run on
+Europe/Zurich; there is no `Timezone=` key in `[Timer]`; the evening
+slots publish near-zero winter data but keep the anchors of the old
+4×/day schedule; summer can extend the window later),
 `Persistent=true`) that, in the `/opt/solar-site` checkout: drops any
 uncommitted leftovers from a killed run, `git pull --rebase`, copies
 day-files whose **content** changed into `archive/`, commits (inline git

@@ -133,14 +133,15 @@ EOF
 
 cat > /etc/systemd/system/solar-publish.timer <<'EOF'
 [Unit]
-Description=publish the PV archive to solar.richert.li four times a day
+Description=publish the PV archive to solar.richert.li hourly, 06:30-21:30 local
 
 [Timer]
 # The CT runs on Europe/Zurich local time; OnCalendar evaluates locally.
-OnCalendar=*-*-* 06:30
-OnCalendar=*-*-* 11:30
-OnCalendar=*-*-* 16:30
-OnCalendar=*-*-* 21:30
+# Hourly at :30 from 06:30 through 21:30 (16 fires/day). Winter daylight
+# runs ~06:30-19:00; the evening slots publish near-zero data but keep the
+# anchors of the old 4x/day schedule. OnCalendar syntax verified with
+# systemd-analyze calendar on CT 110.
+OnCalendar=*-*-* 06..21:30:00
 Persistent=true
 Unit=solar-publish.service
 
@@ -187,7 +188,7 @@ EOF
 
 systemctl daemon-reload
 
-# archive_dir on => heal gaps daily; the checkout existing => publish 4x/day.
+# archive_dir on => heal gaps daily; the checkout existing => publish hourly 06:30-21:30.
 ARCHIVE_ON=$(python3 -c 'import json; print("yes" if json.load(open("/opt/home-apis/config.json")).get("archive_dir") else "")' 2>/dev/null || true)
 if [ -n "$ARCHIVE_ON" ]; then
   systemctl enable --now solar-backfill.timer
@@ -199,7 +200,7 @@ fi
 if [ -d "/opt/solar-site/.git" ]; then
   command -v git >/dev/null 2>&1 || { echo "==> Installing git..."; apt-get update -qq; apt-get install -y -qq git; }
   systemctl enable --now solar-publish.timer
-  echo "==> solar-publish timer enabled (06:30/11:30/16:30/21:30 local)"
+  echo "==> solar-publish timer enabled (hourly 06:30-21:30 local, 16x/day)"
 else
   echo "==> solar-site repo not checked out; solar-publish timer NOT enabled."
   echo "    To enable: clone git@github.com:githendrik/solar-site.git to /opt/solar-site"

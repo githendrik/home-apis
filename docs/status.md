@@ -1,12 +1,12 @@
 # Status
 
-_Last updated: 2026-11-27._
+_Last updated: 2026-12-22._
 
 ## Deployment
 
 | | |
 |---|---|
-| Version | **v0.3.0** (GitHub release; `cat /opt/home-apis/VERSION`) |
+| Version | **v0.4.3** (GitHub release; `cat /opt/home-apis/VERSION`) |
 | Host | Proxmox host `lab`, unprivileged Debian 13 LXC **CT 110 `home-apis`**, DHCP, resolves as `home-apis` on the LAN |
 | Service | systemd `home-apis`, port 3000, bearer auth on (token = `api_token` in the LXC config, shared with all panels) |
 | Calendar | iCloud calendar "Familie" (credentials copied from CT 116) |
@@ -32,6 +32,8 @@ Expected, accepted difference: recurring events after a DST change (e.g.
 
 ## Done recently
 
+- **Hourly publishing (2026-12-22, v0.4.3):** `solar-publish.timer` fires hourly at :30 from 06:30 through 21:30 CT-local (`OnCalendar=*-*-* 06..21:30:00`, 16×/day, was 4×/day). Winter daylight ~06:30–19:00 decided the window; evening slots keep the old anchors; summer can extend later. Publishes are git-only reads of the archive — SEMS+ polling (300 s snapshot, 5 min history) is unchanged.
+- **Solar publisher for solar.richert.li (2026-12, v0.4.0–v0.4.2):** per-minute archive day-files + daily 05:00 backfill self-heal (v0.4.0), publisher units + push flow (v0.4.1), publisher commit identity = owner's verified email so Vercel (Hobby, author-must-match-owner) deploys them (v0.4.2). Homelab log: Obsidian `daily-log/2026-12-20-solar-site-pipeline` (and the solar-site pipeline reference).
 - **Real solar source (2026-11-26, v0.2.0):** `solar_source: "sems"` reads the GoodWe SEMS+ cloud with a read-only visitor account; the GoodWe stays on the isolated guest WiFi (see `docs/decisions.md` → Solar). Homelab log: Obsidian `daily-log/2026-11-26-home-apis-sems-solar`.
 - **History for the kitchen chart (2026-11-26, v0.3.0):** `/kitchen` `history` (5-minute bins, see `docs/architecture.md`). Deployed the same day; the panel draws it since firmware v0.2.0 (v0.2.3 installed). Design: `eink-kitchen-panel/docs/superpowers/specs/2026-11-26-solar-history-chart-design.md`.
 

@@ -1,14 +1,15 @@
 # NOTE: install.sh embeds a byte-identical copy of this file. Keep the two
 # in sync (unit duplication is deliberate: the installer must work standalone).
 [Unit]
-Description=publish the PV archive to solar.richert.li four times a day
+Description=publish the PV archive to solar.richert.li hourly, 06:30-21:30 local
 
 [Timer]
 # The CT runs on Europe/Zurich local time; OnCalendar evaluates locally.
-OnCalendar=*-*-* 06:30
-OnCalendar=*-*-* 11:30
-OnCalendar=*-*-* 16:30
-OnCalendar=*-*-* 21:30
+# Hourly at :30 from 06:30 through 21:30 (16 fires/day). Winter daylight
+# runs ~06:30-19:00; the evening slots publish near-zero data but keep the
+# anchors of the old 4x/day schedule. OnCalendar syntax verified with
+# systemd-analyze calendar on CT 110.
+OnCalendar=*-*-* 06..21:30:00
 Persistent=true
 Unit=solar-publish.service
 
